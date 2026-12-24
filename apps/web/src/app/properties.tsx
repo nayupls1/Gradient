@@ -278,4 +278,5 @@ const updatePatch = (patch: {
   assigneeId?: string | null
   labelIds?: ReadonlyArray<string>
   projectId?: string | null
+  sortOrder?: string
 }) => patch

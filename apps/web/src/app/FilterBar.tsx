@@ -101,7 +101,6 @@ export const FilterBar = (props: {
   const sync = useContext(Sync)
   const apis = untrack(() => props.apis)
   const set = (patch: Partial<IssueFilter>) => props.onChange({ ...props.filter, ...patch })
-  const [searchEl, setSearchEl] = createSignal<HTMLInputElement>()
 
   const viewer = () => sync.state.users[sync.state.viewerId]
   const personName = (id: string) =>
@@ -119,7 +118,6 @@ export const FilterBar = (props: {
         <InputGroupInput
           ref={(el: HTMLInputElement) => {
             apis.search = el
-            setSearchEl(el)
           }}
           type="text"
           placeholder="Search issues"
@@ -135,7 +133,7 @@ export const FilterBar = (props: {
               title="Clear search"
               onClick={() => {
                 set({ query: "" })
-                searchEl()?.focus()
+                apis.search?.focus()
               }}
             >
               <XIcon size={12} />

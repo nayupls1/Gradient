@@ -1,4 +1,5 @@
 import {
+  compareIssues,
   CurrentViewer,
   identifier,
   isOpenBlocker,
@@ -6,6 +7,7 @@ import {
   type Project,
   keyBetween,
   type Mutation,
+  orderAt,
   parseIdentifier,
   type Priority,
   PROJECT_COLORS,
@@ -475,7 +477,7 @@ const ToolHandlers = GradientToolkit.toLayer(
         issues.sort((a, b) => {
           const [pa, sa] = rank(ws, a)
           const [pb, sb] = rank(ws, b)
-          return pa - pb || sa - sb || b.updatedAt - a.updatedAt
+          return pa - pb || sa - sb || compareIssues(a, b)
         })
         const limit = Math.min(Math.max(input.limit ?? 50, 1), 200)
         return { total: issues.length, issues: issues.slice(0, limit).map((i) => summary(ws, i)) }
@@ -526,6 +528,26 @@ const ToolHandlers = GradientToolkit.toLayer(
           const remove = yield* resolveLabels(ws, input.remove_labels ?? [])
           ids = ids.filter((id) => !remove.includes(id))
           patch.labelIds = ids
+        }
+        const neighbor = input.above ?? input.below
+        if (neighbor !== undefined) {
+          if (input.above !== undefined && input.below !== undefined) return yield* fail("Pass above or below, not both.")
+          const other = yield* findIssue(ws, neighbor)
+          if (other.id === issue.id) return yield* fail("An issue cannot be placed next to itself.")
+          const placed: Issue = { ...issue, stateId: patch.stateId ?? issue.stateId, priority: patch.priority ?? issue.priority }
+          if (other.archivedAt !== null || other.stateId !== placed.stateId || other.priority !== placed.priority) {
+            const place = (i: Issue) => `"${ws.states.find((s) => s.id === i.stateId)?.name ?? "?"}" with priority ${PRIORITY_NAMES[i.priority]}`
+            return yield* fail(
+              other.archivedAt !== null
+                ? `${keyOf(ws, other)} is archived.`
+                : `${keyOf(ws, other)} is in ${place(other)}, ${keyOf(ws, issue)} in ${place(placed)}. Issues sort by priority within a state, so pass the same state and priority to place it there.`
+            )
+          }
+          const others = ws.issues
+            .filter((i) => i.id !== issue.id && i.archivedAt === null && i.stateId === placed.stateId)
+            .sort(compareIssues)
+          const index = others.indexOf(other) + (input.below !== undefined ? 1 : 0)
+          patch.sortOrder = orderAt(others, placed, index, ws.issues.flatMap((i) => (i.id === issue.id ? [] : i.sortOrder)))
         }
         const list: Array<Mutation> = []
         if (Object.keys(patch).length > 0) list.push({ _tag: "IssueUpdate", id: issue.id, patch })

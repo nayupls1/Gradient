@@ -73,7 +73,7 @@ Run both checks before you push.
 
 ## Effect v4
 
-v4 differs from v3 in many names. Check `node_modules/effect/ai-docs` and the
+v4 differs from v3 in many names. Check `apps/web/node_modules/effect/ai-docs` and the
 source before guessing.
 
 - Modules: `effect/rpc`, `effect/sql`, `effect/http`, `effect/socket`.
@@ -86,7 +86,7 @@ source before guessing.
 
 ## Solid 2
 
-Read `node_modules/solid-js/CHEATSHEET.md`. The traps we hit:
+Read `apps/web/node_modules/solid-js/CHEATSHEET.md`. The traps we hit:
 
 - `createEffect(compute, apply)`: two functions, always.
 - Pass values to props, never accessors, and do not destructure props.
@@ -97,6 +97,8 @@ Read `node_modules/solid-js/CHEATSHEET.md`. The traps we hit:
   `aria-expanded`) instead of reading eagerly.
 - JSX in data (picker items) must be a render function, so it is created
   inside its owner.
+- Ref callbacks can run inside an owned scope (as a page unmounts), where signal
+  writes throw: keep elements in plain variables, not signals.
 - `JSX` types come from `@solidjs/web`.
 
 ## Performance

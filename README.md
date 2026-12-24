@@ -23,7 +23,7 @@ machine; deleting a key locks that agent out at once.
 
 Agents get `describe_workspace`, `list_issues`, `get_issue`, `create_issue`,
 `update_issue`, `create_project` (optionally from a GitHub repo), `github_status` and `github_sign_in` (which hands the user a
-code to approve on github.com). They take human names ("In Progress", "me", "Bug", GRD-12),
+code to approve on github.com). `update_issue` also reorders (`above`, `below`). They take human names ("In Progress", "me", "Bug", GRD-12),
 and every write goes through the same sync engine as the app, so it shows up
 live and syncs to GitHub. The server also publishes a `gradient` skill with
 the conventions agents should follow.
@@ -181,7 +181,10 @@ Settings → Applications → Authorized GitHub Apps.
 Everything is a command with an id. `?` lists every shortcut, `⌘K` / `Ctrl+K`
 runs any command available where you are. On the issue list: `j`/`k` move,
 `Enter` opens, `s` status, `p` priority, `a` assignee, `l` labels, `i` assign
-to me, `c` new issue. Sequences work too (`g i`, `g s`).
+to me, `c` new issue. `v` switches between the list and a kanban board; there
+the arrow keys move between cards, and `Shift` with an arrow moves the card: left
+and right change its status, up and down its place among cards of the same
+priority. Dragging does the same. Sequences work too (`g i`, `g s`).
 
 Remap any command in localStorage under `gradient.keymap`, for example
 `{"issue.status": ["shift+s"], "nav.settings": null}`.
