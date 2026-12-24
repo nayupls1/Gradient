@@ -165,6 +165,29 @@ describe("MCP", () => {
     expect(origins).toHaveLength(1)
   })
 
+  test("update_issue reorders with above and below, in the order list_issues returns", async () => {
+    const make = async (title: string, priority = "low") =>
+      (await call("create_issue", { title: `Ordering ${title}`, priority })).data.id as string
+    const a = await make("a")
+    const b = await make("b")
+    const c = await make("c")
+    const urgent = await make("urgent", "urgent")
+    const order = async () => (await call("list_issues", { query: "Ordering" })).data.issues.map((i: any) => i.id)
+    expect(await order()).toEqual([urgent, c, b, a])
+
+    await call("update_issue", { id: a, above: b })
+    expect(await order()).toEqual([urgent, c, a, b])
+    await call("update_issue", { id: c, below: b })
+    expect(await order()).toEqual([urgent, a, b, c])
+
+    // Priority comes first, so an issue only goes next to one it shares state and priority with.
+    const refused = await call("update_issue", { id: b, above: urgent })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain("priority urgent")
+    await call("update_issue", { id: b, above: urgent, priority: "urgent" })
+    expect(await order()).toEqual([b, urgent, a, c])
+  })
+
   test("relations: link, read back from both sides, filter by blocked, replace and unlink", async () => {
     const first = (await call("create_issue", { title: "Design the schema" })).data.id as string
     const second = (await call("create_issue", { title: "Build the API" })).data.id as string

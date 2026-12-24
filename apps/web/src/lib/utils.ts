@@ -7,6 +7,10 @@ export function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ")
 }
 
+/** Clicks on a row's or card's own controls (pickers, links) should not open the issue. */
+export const fromControl = (e: MouseEvent) =>
+  e.target instanceof Element && e.target.closest("button, a, input, [data-slot=popover-content]") !== null
+
 /**
  * `stylex.attrs()` plus an optional consumer class. Returns `{ class, style }`
  * for spreading onto a Solid element (StyleX's `props()` targets React's `className`).

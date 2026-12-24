@@ -1,37 +1,24 @@
-import type { Issue, StateType, WorkflowState } from "@gradient/domain"
+import { compareIssues, type Issue } from "@gradient/domain"
 import * as stylex from "@stylexjs/stylex"
 import { useNavigate, useParams } from "@solidjs/router"
-import { createEffect, createMemo, createSignal, flush, For, onSettled, Show, untrack, useContext } from "solid-js"
+import { createEffect, createMemo, createSignal, flush, Show, untrack, useContext } from "solid-js"
 import { ComposerContext, ProjectDialogsContext, Sync } from "../app/context.ts"
 import { github } from "../app/github.ts"
 import { FilterBar, type FilterApis, filterFor, setFilterFor } from "../app/FilterBar.tsx"
 import { GithubRepoPicker } from "../app/GithubRepoPicker.tsx"
 import { type PickerApis, useIssueCommands } from "../app/issueCommands.ts"
 import { ProjectGlyph } from "../app/ProjectGlyph.tsx"
-import { AssigneePicker, PriorityPicker, StatePicker, useIssueActions } from "../app/properties.tsx"
+import { useIssueActions } from "../app/properties.tsx"
 import { Shortcut, useCommands, useScope } from "../keys/solid.tsx"
-import {
-  compareIssues,
-  defaultTeam,
-  findTeam,
-  formatDate,
-  formatRelative,
-  issueHref,
-  issueKey,
-  projectRepo,
-  teamHref,
-  teamSettingsHref,
-  teamStates
-} from "../lib/select.ts"
+import { adjacentState, columnEdge, type IssueGroup, movePatch, stepColumn, stepRow } from "../lib/board.ts"
+import { defaultTeam, findTeam, formatRelative, issueHref, projectRepo, teamHref, teamSettingsHref, teamStates } from "../lib/select.ts"
 import { TeamBadge } from "../app/TeamBadge.tsx"
 import { KeyScope } from "../keys/solid.tsx"
 import { emptyFilter, entryMatcher, indexIssues, isFiltering } from "../lib/filter.ts"
+import { loadRecord, saveRecord } from "../lib/storage.ts"
 import { colors } from "../lib/tokens.stylex.ts"
-import { assignSlots, rowOffsets, sameRange, scrollToReveal, type Slotted, visibleRows } from "../lib/window.ts"
-import { color } from "../theme/tokens.stylex.ts"
-import { Badge, badgeStyles } from "../ui/badge.tsx"
+import { Badge } from "../ui/badge.tsx"
 import { Button, type ButtonProps } from "../ui/button.tsx"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible.tsx"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,106 +29,25 @@ import {
   DropdownMenuTrigger
 } from "../ui/dropdown-menu.tsx"
 import {
-  BlockedIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  BoardIcon,
   GithubIcon,
+  ListIcon,
   MoreIcon,
   PencilIcon,
   PlusIcon,
-  PullRequestIcon,
-  pullRequestLabel,
   RefreshIcon,
   SettingsIcon,
-  StateIcon,
   TrashIcon,
   UnlinkIcon
 } from "../ui/icons.tsx"
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group.tsx"
 import { PageHeader } from "./Header.tsx"
-
-/**
- * The list is virtualized: groups are a header plus the height of their rows,
- * and only the rows near the viewport are drawn, in one layer over all groups,
- * at their offsets. Row elements are recycled as the list scrolls (see
- * `assignSlots`). That needs fixed heights, so these two are the source of
- * truth for the header and row styles below.
- */
-const HEADER_HEIGHT = 36
-const ROW_HEIGHT = 40
-/** Rows rendered beyond each edge of the viewport, in pixels, so fast scrolling does not show blanks. */
-const OVERSCAN = 480
+import { IssueBoard } from "./IssueBoard.tsx"
+import { isCollapsed, IssueList, type IssueViewApi, toggleCollapsed } from "./IssueList.tsx"
 
 const s = stylex.create({
-  // overflowAnchor: rows come and go as the list scrolls; anchoring to one would make the browser fight the scroll.
-  list: { flexGrow: 1, overflowY: "auto", overflowAnchor: "none", paddingBottom: 40, outline: "none" },
-  group: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    height: HEADER_HEIGHT,
-    paddingLeft: 14,
-    paddingRight: 12,
-    position: "sticky",
-    top: 0,
-    zIndex: 1,
-    backgroundColor: color.subtle,
-    borderBottomWidth: 1,
-    borderBottomStyle: "solid",
-    borderBottomColor: colors.border,
-    fontWeight: 500,
-    userSelect: "none"
-  },
-  groupToggle: { display: "flex", alignItems: "center", gap: 8, fontWeight: "inherit", cursor: "pointer" },
-  chevron: { color: colors.mutedForeground, display: "inline-flex" },
-  count: { color: colors.mutedForeground, fontWeight: 400 },
-  spacer: { flexGrow: 1 },
-  // Rows are laid over the groups at their offsets (see IssuesPage). `contain: strict` keeps a
-  // row's layout and paint to itself, which made scrolling markedly cheaper to render.
-  rowLayer: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 0 },
-  rowsArea: { position: "relative" },
-  row: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    contain: "strict",
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    height: ROW_HEIGHT,
-    paddingLeft: 12,
-    paddingRight: 16,
-    borderBottomWidth: 1,
-    borderBottomStyle: "solid",
-    borderBottomColor: colors.border,
-    backgroundColor: "transparent",
-    cursor: "pointer",
-    outline: "none"
-  },
-  rowFocused: {
-    backgroundColor: color.hover,
-    boxShadow: `inset 2px 0 0 ${color.accent}`
-  },
-  key: {
-    width: 58,
-    flexShrink: 0,
-    color: colors.mutedForeground,
-    fontSize: "0.75rem",
-    fontVariantNumeric: "tabular-nums"
-  },
-  title: {
-    flexGrow: 1,
-    minWidth: 0,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontWeight: 500
-  },
-  labels: { display: "flex", gap: 4, flexShrink: 0 },
-  label: { color: colors.mutedForeground },
-  dot: { width: 7, height: 7, borderRadius: "50%" },
-  meta: { color: colors.mutedForeground, fontSize: "0.75rem", width: 48, textAlign: "right", flexShrink: 0 },
-  gh: { color: colors.mutedForeground, display: "inline-flex", flexShrink: 0 },
-  blocked: { color: colors.destructive, display: "inline-flex", flexShrink: 0 },
+  /** Stands in for the list when there is nothing to show. */
+  blank: { flexGrow: 1, minHeight: 0 },
   empty: {
     display: "grid",
     placeItems: "center",
@@ -150,209 +56,19 @@ const s = stylex.create({
     height: "60%",
     color: colors.mutedForeground
   },
-  projectChip: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 5,
-    flexShrink: 0,
-    maxWidth: 140,
-    color: colors.mutedForeground,
-    fontSize: "0.75rem",
-    overflow: "hidden",
-    whiteSpace: "nowrap",
-    textOverflow: "ellipsis"
-  },
   repoChip: { color: colors.mutedForeground },
   repoDot: { width: 6, height: 6, borderRadius: "50%" },
   repoOk: { backgroundColor: "#46a758" },
   repoBad: { backgroundColor: colors.destructive },
   menu: { minWidth: 220 },
-  headerCount: { color: colors.mutedForeground, fontWeight: 400 }
+  headerCount: { color: colors.mutedForeground, fontWeight: 400 },
+  layout: { height: "1.5rem", minWidth: "1.75rem", paddingInline: 0 }
 })
 
-/**
- * Which status groups are collapsed, remembered per state across reloads. Only
- * explicit choices are stored; a state without one falls back to its type, so
- * Backlog, Done and Canceled start collapsed.
- */
-const COLLAPSED_KEY = "gradient.collapsedGroups"
-const collapsedByDefault: ReadonlySet<StateType> = new Set(["backlog", "completed", "canceled"])
-
-const loadCollapsed = (): Readonly<Record<string, boolean>> => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "{}")
-    return raw !== null && typeof raw === "object" ? raw : {}
-  } catch {
-    return {}
-  }
-}
-
-const [collapsedGroups, setCollapsedGroups] = createSignal(loadCollapsed())
-
-const isCollapsed = (state: WorkflowState) => collapsedGroups()[state.id] ?? collapsedByDefault.has(state.type)
-
-const toggleCollapsed = (state: WorkflowState) => {
-  const next = { ...collapsedGroups(), [state.id]: !isCollapsed(state) }
-  setCollapsedGroups(next)
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
-  } catch {
-    // Storage can be unavailable (private mode); the choice then lasts for the session.
-  }
-}
-
-/** Clicks on a row's own controls (pickers, links) should not open the issue. */
-const fromControl = (e: MouseEvent) =>
-  e.target instanceof Element && e.target.closest("button, a, input, [data-slot=popover-content]") !== null
-
-const IssueRow = (props: {
-  issue: Issue
-  /** Where the row sits in the list, in pixels. */
-  top: number
-  showProject: boolean
-  focused: boolean
-  onFocus: () => void
-  /** Registers the row's picker handles for an issue; the returned function drops them. */
-  apis: (issueId: string, apis: PickerApis) => () => void
-}) => {
-  const sync = useContext(Sync)
-  const actions = useIssueActions()
-  const navigate = useNavigate()
-  const apis: PickerApis = {}
-  // Rows are recycled while scrolling (see Group), so the issue can change under a row: its
-  // picker handles follow the issue, and a picker left open closes rather than edit the next one.
-  createEffect(
-    () => props.issue.id,
-    (id, previous) => {
-      if (previous !== undefined) for (const api of Object.values(apis)) api?.close()
-      return props.apis(id, apis)
-    }
-  )
-  const labels = () => props.issue.labelIds.map((id) => sync.state.labels[id]).filter((l) => l !== undefined)
-  const blockers = () => sync.index.blockers().get(props.issue.id) ?? []
-  /** The most relevant pull request that refers to the issue: an open one before a merged or closed one. */
-  const pullRequest = () => sync.index.pullRequests().get(props.issue.id)?.[0]
-  return (
-    <div
-      role="link"
-      aria-current={props.focused ? "true" : undefined}
-      data-issue={props.issue.id}
-      onClick={(e) => !fromControl(e) && navigate(issueHref(sync.state, props.issue))}
-      onMouseMove={() => !props.focused && props.onFocus()}
-      {...stylex.attrs(s.row, props.focused && s.rowFocused)}
-      style={{ top: `${props.top}px` }}
-    >
-      <PriorityPicker
-        variant="icon"
-        value={props.issue.priority}
-        onChange={(priority) => actions.update(props.issue, { priority })}
-        apiRef={(a) => (apis.priority = a)}
-      />
-      <span {...stylex.attrs(s.key)}>{issueKey(sync.state, props.issue)}</span>
-      <StatePicker
-        variant="icon"
-        teamId={props.issue.teamId}
-        value={props.issue.stateId}
-        onChange={(stateId) => actions.update(props.issue, { stateId })}
-        apiRef={(a) => (apis.status = a)}
-      />
-      <Show when={blockers().length > 0}>
-        <span
-          {...stylex.attrs(s.blocked)}
-          title={`Blocked by ${blockers().map((b) => issueKey(sync.state, b)).join(", ")}`}
-          aria-label="Blocked"
-        >
-          <BlockedIcon size={13} />
-        </span>
-      </Show>
-      <span {...stylex.attrs(s.title)}>{props.issue.title}</span>
-      <div {...stylex.attrs(s.labels)}>
-        <For each={labels()}>
-          {(label) => (
-            // The Badge's look on a plain span: base-ui's render machinery costs more than the rest of a label.
-            <span data-slot="badge" {...stylex.attrs(...badgeStyles({ variant: "outline" }), s.label)}>
-              <span {...stylex.attrs(s.dot)} style={{ "background-color": label.color }} />
-              {label.name}
-            </span>
-          )}
-        </For>
-      </div>
-      <Show when={props.showProject && props.issue.projectId ? sync.state.projects[props.issue.projectId] : undefined}>
-        {(p) => (
-          <span {...stylex.attrs(s.projectChip)} title={`Project: ${p().name}`}>
-            <ProjectGlyph project={p()} size={12} />
-            {p().name}
-          </span>
-        )}
-      </Show>
-      <Show when={pullRequest()}>
-        {(pr) => (
-          <span {...stylex.attrs(s.gh)} title={`${pullRequestLabel[pr().state]} pull request #${pr().number}: ${pr().title}`}>
-            <PullRequestIcon state={pr().state} size={13} />
-          </span>
-        )}
-      </Show>
-      <Show when={props.issue.github}>
-        {(gh) => (
-          <span {...stylex.attrs(s.gh)} title={`${gh().owner}/${gh().repo}#${gh().number}`}>
-            <GithubIcon size={13} />
-          </span>
-        )}
-      </Show>
-      <span {...stylex.attrs(s.meta)}>{formatDate(props.issue.createdAt)}</span>
-      <AssigneePicker
-        variant="icon"
-        value={props.issue.assigneeId}
-        onChange={(assigneeId) => actions.update(props.issue, { assigneeId })}
-        apiRef={(a) => (apis.assignee = a)}
-      />
-    </div>
-  )
-}
-
-/**
- * A status group's header and the space its rows take. The rows themselves are
- * drawn in one layer over all the groups (see IssuesPage), so they can be
- * recycled across groups; the header sticks while its section is in view.
- */
-const GroupHeader = (props: {
-  state: WorkflowState
-  count: number
-  collapsed: boolean
-  onToggle: () => void
-}) => {
-  const composer = useContext(ComposerContext)
-  return (
-    <Collapsible render={<section />} open={!props.collapsed} onOpenChange={() => props.onToggle()}>
-      <div {...stylex.attrs(s.group)}>
-        <CollapsibleTrigger xstyle={s.groupToggle}>
-          <span {...stylex.attrs(s.chevron)}>
-            <Show when={props.collapsed} fallback={<ChevronDownIcon size={13} />}>
-              <ChevronRightIcon size={13} />
-            </Show>
-          </span>
-          <StateIcon type={props.state.type} color={props.state.color} />
-          {props.state.name}
-          <span {...stylex.attrs(s.count)}>{props.count}</span>
-        </CollapsibleTrigger>
-        <span {...stylex.attrs(s.spacer)} />
-        <Button variant="ghost" size="icon-xs" title={`New issue in ${props.state.name}`} onClick={() => composer.open({ stateId: props.state.id })}>
-          <PlusIcon size={14} />
-        </Button>
-      </div>
-      <CollapsibleContent>
-        <div aria-hidden="true" style={{ height: `${props.count * ROW_HEIGHT}px` }} />
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
-
-/** What a recycled row element shows: an issue, at a position in the list. */
-interface PlacedRow {
-  readonly issue: Issue
-  readonly top: number
-}
-const samePlace = (a: PlacedRow, b: PlacedRow) => a.issue === b.issue && a.top === b.top
+/** How a list is shown, remembered per list (a team's, a project's) across reloads. */
+type Layout = "list" | "board"
+const LAYOUT_KEY = "gradient.layout"
+const [layouts, setLayouts] = createSignal(loadRecord<Layout>(LAYOUT_KEY))
 
 /** The repository a project syncs with: link one from a dropdown, or see its state and unlink. */
 const ProjectRepo = (props: { projectId: string }) => {
@@ -490,6 +206,7 @@ export const IssuesPage = () => {
   const sync = useContext(Sync)
   const composer = useContext(ComposerContext)
   const projectDialogs = useContext(ProjectDialogsContext)
+  const actions = useIssueActions()
   const navigate = useNavigate()
   const params = useParams()
   /** The project this page shows, or undefined for all of a team's issues. */
@@ -533,99 +250,29 @@ export const IssuesPage = () => {
       entries: all.filter((e) => e.stateId === state.id).sort(compareIssues)
     }))
   })
-  const groups = createMemo(() => {
+  /** Every status with the issues that pass the filter: the board shows empty columns too, the list does not. */
+  const columns = createMemo((): ReadonlyArray<IssueGroup> => {
     const f = filter()
     const keep = isFiltering(f) ? entryMatcher(f) : () => true
-    return sorted()
-      .map((g) => ({ state: g.state, issues: g.entries.filter(keep).map((e) => e.issue) }))
-      .filter((g) => g.issues.length > 0)
+    return sorted().map((g) => ({ state: g.state, issues: g.entries.filter(keep).map((e) => e.issue) }))
   })
+  const groups = createMemo(() => columns().filter((g) => g.issues.length > 0))
   const total = () => unfiltered().length
   const shown = () => groups().reduce((n, g) => n + g.issues.length, 0)
 
-  let listEl: HTMLDivElement | undefined
-  const [scrollTop, setScrollTop] = createSignal(0)
-  const [viewportHeight, setViewportHeight] = createSignal(window.innerHeight)
-  /**
-   * Rows rendered beyond the viewport. None on the first render, so the list
-   * shows sooner (opening a team, coming back from an issue); the margin for
-   * fast scrolling follows right after the first frame.
-   */
-  const [overscan, setOverscan] = createSignal(0)
-  onSettled(() => {
-    const frame = requestAnimationFrame(() => setOverscan(OVERSCAN))
-    return () => cancelAnimationFrame(frame)
-  })
-  onSettled(() => {
-    if (!listEl) return
-    const el = listEl
-    setViewportHeight(el.clientHeight)
-    const observer = new ResizeObserver(() => setViewportHeight(el.clientHeight))
-    observer.observe(el)
-    return () => observer.disconnect()
-  })
-  /** Where each group's rows start in the list, by state id. Collapsed groups are just a header. */
-  const rowsTop = createMemo(() => {
-    const gs = groups()
-    const offsets = rowOffsets(
-      gs.map((g) => ({ rows: isCollapsed(g.state) ? 0 : g.issues.length })),
-      { headerHeight: HEADER_HEIGHT, rowHeight: ROW_HEIGHT }
-    )
-    return new Map(gs.map((g, i) => [g.state.id, offsets[i]!]))
-  })
-
-  /**
-   * The rows near the viewport, across all groups, each in a recycled element
-   * slot (see `assignSlots`): scrolling hands the elements of rows that leave
-   * to rows that come into view, also from one group to the next.
-   */
-  const visible = createMemo(
-    () => {
-      const top = scrollTop() - overscan()
-      const bottom = scrollTop() + viewportHeight() + overscan()
-      const offsets = rowsTop()
-      return groups().map((g) =>
-        isCollapsed(g.state) ? { start: 0, end: 0 } : visibleRows(offsets.get(g.state.id) ?? 0, g.issues.length, ROW_HEIGHT, top, bottom)
-      )
-    },
-    { equals: (a, b) => a.length === b.length && a.every((r, i) => sameRange(r, b[i]!)) }
-  )
-  let slots = new Map<string, Slotted<PlacedRow>>()
-  const rows = createMemo(() => {
-    const offsets = rowsTop()
-    const ranges = visible()
-    const placed: Array<{ key: string; value: PlacedRow }> = []
-    groups().forEach((g, i) => {
-      const range = ranges[i]
-      const top = offsets.get(g.state.id) ?? 0
-      if (!range) return
-      for (let n = range.start; n < range.end; n++) {
-        const issue = g.issues[n]!
-        placed.push({ key: issue.id, value: { issue, top: top + n * ROW_HEIGHT } })
-      }
-    })
-    slots = assignSlots(slots, placed, samePlace)
-    return [...slots.values()]
-  })
-
-  /**
-   * Scrolls the focused row into view by its position, since a row off screen
-   * is not in the DOM. The sticky header must not cover it.
-   */
-  const reveal = (issue: Issue) => {
-    const el = listEl
-    const group = groups().find((g) => g.state.id === issue.stateId)
-    if (!el || !group || isCollapsed(group.state)) return
-    const index = group.issues.findIndex((i) => i.id === issue.id)
-    const top = rowsTop().get(group.state.id)
-    if (index === -1 || top === undefined) return
-    const next = scrollToReveal(el.scrollTop, el.clientHeight, top + index * ROW_HEIGHT, ROW_HEIGHT, HEADER_HEIGHT)
-    if (next === null) return
-    el.scrollTop = next
-    setScrollTop(el.scrollTop)
+  const board = () => layouts()[view()] === "board"
+  const setLayout = (layout: Layout) => {
+    const next = { ...layouts(), [view()]: layout }
+    setLayouts(next)
+    saveRecord(LAYOUT_KEY, next)
   }
-  /** Rows the keyboard can reach, top to bottom. */
-  const order = createMemo(() => groups().flatMap((g) => (isCollapsed(g.state) ? [] : g.issues.map((i) => i.id))))
+  let shownView: IssueViewApi | undefined
+  const viewRef = (api: IssueViewApi) => {
+    shownView = api
+  }
+
+  /** Issues the keyboard can reach, in order. The board has no collapsed groups. */
+  const order = createMemo(() => groups().flatMap((g) => (!board() && isCollapsed(g.state) ? [] : g.issues.map((i) => i.id))))
   /** The focused row, dropped automatically when that issue leaves the list. */
   const focusedId = createMemo(() => {
     const id = focusTarget()
@@ -636,22 +283,24 @@ export const IssuesPage = () => {
     return id ? sync.state.issues[id] : undefined
   }
   /**
-   * Keep the focused row in view when the keyboard moves focus, or when the
-   * issue moves to another group (a status change). Focus that follows the
-   * pointer is already on screen, so it does not scroll.
+   * Keep the focused row in view when the keyboard moves focus, when the issue
+   * moves (another status, or another place in it), and when the layout
+   * changes. Focus that follows the pointer is already on screen, so it does
+   * not scroll.
    */
   let pointerFocus = false
   const focusKey = createMemo(() => {
     const issue = focused()
-    return issue ? `${issue.id} ${issue.stateId}` : null
+    return issue ? `${issue.id} ${issue.stateId} ${issue.sortOrder} ${board()}` : null
   })
   createEffect(
     () => focusKey(),
-    () => {
-      const issue = untrack(focused)
-      if (issue && !pointerFocus) reveal(issue)
-      pointerFocus = false
-    }
+    () =>
+      untrack(() => {
+        const issue = focused()
+        if (issue && !pointerFocus) shownView?.reveal(issue)
+        pointerFocus = false
+      })
   )
   const focusFromPointer = (id: string) => {
     pointerFocus = true
@@ -659,12 +308,36 @@ export const IssuesPage = () => {
   }
 
   const move = (delta: number) => {
+    if (board()) return setFocusedId(stepRow(columns(), focusedId(), delta))
     const ids = order()
     if (ids.length === 0) return
     const index = ids.indexOf(focusedId() ?? "")
     const next = index === -1 ? (delta > 0 ? 0 : ids.length - 1) : Math.min(Math.max(index + delta, 0), ids.length - 1)
     setFocusedId(ids[next]!)
   }
+
+  /** Puts an issue at `index` among the other cards of a column, changing its status if that is another column. */
+  const place = (issue: Issue, stateId: string, index: number) => {
+    const column = columns().find((c) => c.state.id === stateId)
+    if (!column) return
+    const taken: Array<string> = []
+    for (const i of sync.rows("issues").values()) if (i.teamId === issue.teamId && i.id !== issue.id) taken.push(i.sortOrder)
+    const patch = movePatch(column, issue, index, taken)
+    if (patch) actions.update(issue, patch)
+  }
+  /** Moves the focused card up or down its column, among the cards of its priority. */
+  const reorder = (delta: 1 | -1) => {
+    const issue = focused()!
+    const index = columns().find((c) => c.state.id === issue.stateId)!.issues.findIndex((i) => i.id === issue.id)
+    place(issue, issue.stateId, index + delta)
+  }
+  /** Moves the focused card to the status before or after its own. */
+  const shiftState = (delta: 1 | -1) => {
+    const issue = focused()!
+    const state = adjacentState(columns(), issue, delta)
+    if (state) actions.update(issue, { stateId: state.id })
+  }
+  const onBoard = () => board() && focused() !== undefined
 
   const registerApis = (id: string, a: PickerApis) => {
     apis.set(id, a)
@@ -679,8 +352,8 @@ export const IssuesPage = () => {
   useCommands([
     { id: "list.next", title: "Next issue", group, keys: ["j", "arrowdown"], scope, repeat: true, run: () => move(1) },
     { id: "list.previous", title: "Previous issue", group, keys: ["k", "arrowup"], scope, repeat: true, run: () => move(-1) },
-    { id: "list.first", title: "First issue", group, keys: ["home"], scope, run: () => setFocusedId(order()[0] ?? null) },
-    { id: "list.last", title: "Last issue", group, keys: ["end"], scope, run: () => setFocusedId(order().at(-1) ?? null) },
+    { id: "list.first", title: "First issue", group, keys: ["home"], scope, run: () => setFocusedId(board() ? columnEdge(columns(), focusedId(), "first") : order()[0] ?? null) },
+    { id: "list.last", title: "Last issue", group, keys: ["end"], scope, run: () => setFocusedId(board() ? columnEdge(columns(), focusedId(), "last") : order().at(-1) ?? null) },
     {
       id: "list.open",
       title: "Open issue",
@@ -696,12 +369,19 @@ export const IssuesPage = () => {
       group,
       keys: ["shift+enter"],
       scope,
-      when: () => focused() !== undefined,
+      when: () => !board() && focused() !== undefined,
       run: () => {
         const state = sync.state.workflowStates[focused()!.stateId]
         if (state) toggleCollapsed(state)
       }
     },
+    { id: "view.toggleBoard", title: "Switch between list and board", group: "View", keys: ["v"], scope, run: () => setLayout(board() ? "list" : "board") },
+    { id: "board.left", title: "Previous column", group: "Board", keys: ["arrowleft"], scope, repeat: true, when: board, run: () => setFocusedId(stepColumn(columns(), focusedId(), -1)) },
+    { id: "board.right", title: "Next column", group: "Board", keys: ["arrowright"], scope, repeat: true, when: board, run: () => setFocusedId(stepColumn(columns(), focusedId(), 1)) },
+    { id: "board.moveLeft", title: "Move issue to the previous status", group: "Board", keys: ["shift+arrowleft"], scope, when: onBoard, run: () => shiftState(-1) },
+    { id: "board.moveRight", title: "Move issue to the next status", group: "Board", keys: ["shift+arrowright"], scope, when: onBoard, run: () => shiftState(1) },
+    { id: "board.moveUp", title: "Move issue up", group: "Board", keys: ["shift+arrowup"], scope, repeat: true, when: onBoard, run: () => reorder(-1) },
+    { id: "board.moveDown", title: "Move issue down", group: "Board", keys: ["shift+arrowdown"], scope, repeat: true, when: onBoard, run: () => reorder(1) },
     { id: "list.clearFocus", title: "Clear focus", group, keys: ["escape"], scope, hidden: true, when: () => focusedId() !== null, run: () => setFocusedId(null) },
     {
       id: "filter.search",
@@ -790,7 +470,7 @@ export const IssuesPage = () => {
       // Scrolled away with the wheel, the focused row is unmounted and its pickers with it:
       // bring it back and render it now, so the picker opens on the row.
       if (!apis.has(issue.id)) {
-        reveal(issue)
+        shownView?.reveal(issue)
         flush()
       }
       return apis.get(issue.id)
@@ -837,6 +517,21 @@ export const IssuesPage = () => {
                 </Button>
               )}
             </Show>
+            <Show when={!missing() && team()}>
+              <ToggleGroup
+                size="sm"
+                aria-label="Layout"
+                value={[board() ? "board" : "list"]}
+                onValueChange={(value: ReadonlyArray<string>) => value[0] && setLayout(value[0] as Layout)}
+              >
+                <ToggleGroupItem value="list" title="List (v)" aria-label="List" xstyle={s.layout}>
+                  <ListIcon size={14} />
+                </ToggleGroupItem>
+                <ToggleGroupItem value="board" title="Board (v)" aria-label="Board" xstyle={s.layout}>
+                  <BoardIcon size={14} />
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </Show>
             <Button variant="outline" size="xs" onClick={() => composer.open()}>
               <PlusIcon size={13} />
               New issue
@@ -858,64 +553,53 @@ export const IssuesPage = () => {
           />
         )}
       </Show>
-      <div ref={listEl} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} {...stylex.attrs(s.list)}>
-        <Show
-          when={!missing()}
-          fallback={<div {...stylex.attrs(s.empty)}>{missing()}</div>}
-        >
+      <Show when={!missing()} fallback={<div {...stylex.attrs(s.blank)}><div {...stylex.attrs(s.empty)}>{missing()}</div></div>}>
         <Show
           when={groups().length > 0}
           fallback={
-            <Show
-              when={!filtering() || total() === 0}
-              fallback={
+            <div {...stylex.attrs(s.blank)}>
+              <Show
+                when={!filtering() || total() === 0}
+                fallback={
+                  <div {...stylex.attrs(s.empty)}>
+                    No issues match.
+                    <Button variant="outline" onClick={() => setFilter(emptyFilter)}>Clear search and filters</Button>
+                  </div>
+                }
+              >
                 <div {...stylex.attrs(s.empty)}>
-                  No issues match.
-                  <Button variant="outline" onClick={() => setFilter(emptyFilter)}>Clear search and filters</Button>
+                  {project() ? `No issues in ${project()!.name} yet.` : "No issues yet."}
+                  <Button onClick={() => composer.open()}>Create an issue</Button>
                 </div>
-              }
-            >
-              <div {...stylex.attrs(s.empty)}>
-                {project() ? `No issues in ${project()!.name} yet.` : "No issues yet."}
-                <Button onClick={() => composer.open()}>Create an issue</Button>
-              </div>
-            </Show>
+              </Show>
+            </div>
           }
         >
-          <div {...stylex.attrs(s.rowsArea)}>
-            <For each={groups()} keyed={(g) => g.state.id}>
-              {(g) => (
-                <GroupHeader
-                  state={g().state}
-                  count={g().issues.length}
-                  collapsed={isCollapsed(g().state)}
-                  onToggle={() => toggleCollapsed(g().state)}
-                />
-              )}
-            </For>
-            <div {...stylex.attrs(s.rowLayer)}>
-              <For each={rows()} keyed={(row) => row.slot}>
-                {(row) => {
-                  // Memos, so a recycled row only updates what changed: its issue, or its position.
-                  const issue = createMemo(() => row().value.issue)
-                  const top = createMemo(() => row().value.top)
-                  return (
-                    <IssueRow
-                      issue={issue()}
-                      top={top()}
-                      showProject={!projectId()}
-                      focused={focusedId() === issue().id}
-                      onFocus={() => focusFromPointer(issue().id)}
-                      apis={registerApis}
-                    />
-                  )
-                }}
-              </For>
-            </div>
-          </div>
+          <Show
+            when={board()}
+            fallback={
+              <IssueList
+                groups={groups()}
+                focusedId={focusedId()}
+                showProject={!projectId()}
+                onFocus={focusFromPointer}
+                apis={registerApis}
+                apiRef={viewRef}
+              />
+            }
+          >
+            <IssueBoard
+              groups={columns()}
+              focusedId={focusedId()}
+              showProject={!projectId()}
+              onFocus={focusFromPointer}
+              apis={registerApis}
+              apiRef={viewRef}
+              onPlace={place}
+            />
+          </Show>
         </Show>
-        </Show>
-      </div>
+      </Show>
     </>
   )
 }

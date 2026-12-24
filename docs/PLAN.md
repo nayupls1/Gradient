@@ -64,6 +64,7 @@ packages/domain/src
   sync.ts              Delta, SyncEvent, Snapshot
   rpc.ts               GradientRpcs: Bootstrap, Subscribe, Mutate, Invite*, Member*, Github*
   fractional-index.ts  ordering keys
+  order.ts             the order of issues within a status, and the key that puts one somewhere
 apps/server/src
   config.ts            env config; borrows `gh auth token` when GITHUB_TOKEN is unset
   db/                  migrations, typed queries (Db)
@@ -92,7 +93,7 @@ apps/web/src
                        TeamDialog, InviteDialog, TeamBadge
   app/auth.ts          Better Auth client and the session signal (main.tsx shows AuthPage without one)
   app/DiffView.tsx     Pierre's CodeView in Solid: a pull request's files, virtualized, highlighted off the main thread
-  pages/               IssuesPage (keyboard-driven, virtualized list), IssuePage, PullRequestPage, SettingsPage,
+  pages/               IssuesPage (issues, focus and commands, shown by IssueList or IssueBoard, both virtualized), IssuePage, PullRequestPage, SettingsPage,
                        AuthPage (sign in / create account / accept an invite), ProfilePage (name, password, sessions,
                        agent keys), TeamsPage, TeamSettingsPage, MembersPage, InvitePage
 ```
@@ -487,6 +488,27 @@ issues, already grouped and sorted, so a keystroke only compares plain strings
 (no store reads, nothing tracked). `lib/filter.ts` is unit tested. Agents have
 the same filters in `list_issues`.
 
+## Board
+
+A team's or project's issues show as a list or as a kanban board (`v`, or the
+toggle in the header), remembered per list in localStorage
+(`gradient.layout`). It is the same page: search, filters, focus and issue
+commands work in both. The board has a column for every status, empty ones
+included, so there is always somewhere to drop a card.
+
+List, board and `list_issues` share one order within a status
+(`domain/order.ts`): priority first, then `sortOrder`. Moving a card by hand
+only changes its status and `sortOrder`, never its priority, so while dragging,
+the line shows the nearest place its priority allows. New keys fall between two
+neighboring keys of the whole team (`orderAt`), so they do not collide with
+issues that are filtered out or in another status. Agents reorder with
+`update_issue`'s `above` and `below`. Order stays in Gradient; a status change
+syncs to GitHub like any other.
+
+Dragging is the browser's own drag and drop, which also scrolls the columns.
+The dragged card stays in the DOM while its column scrolls: the browser ends a
+drag whose element is removed.
+
 ## Theming
 
 Color tokens are StyleX variables. Two independent settings: mode (system,
@@ -498,7 +520,6 @@ localStorage.
 ## Next
 
 - Writing comments from Gradient (create/edit on GitHub, an MCP tool).
-- Board view, drag to reorder (the fractional `sortOrder` is already there).
 - Issue search in ⌘K, saved views, more views (deliberately left to the user's design).
 - Markdown preview while editing; toggling task list checkboxes in place.
 - Offline cache of the store in IndexedDB.

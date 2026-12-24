@@ -128,7 +128,7 @@ export const DescribeWorkspace = Tool.make("describe_workspace", {
 
 export const ListIssues = Tool.make("list_issues", {
   description:
-    "List issues, most important first. By default returns open issues (not completed or canceled). Filters combine with AND.",
+    "List issues, most important first: by priority, then furthest along, then in the order people arranged them. By default returns open issues (not completed or canceled). Filters combine with AND.",
   parameters: Schema.Struct({
     team: Schema.optionalKey(TeamName),
     state: Schema.optionalKey(Schema.String.annotate({
@@ -198,6 +198,10 @@ export const UpdateIssue = Tool.make("update_issue", {
     add_labels: Schema.optionalKey(Schema.Array(Schema.String)),
     remove_labels: Schema.optionalKey(Schema.Array(Schema.String)),
     project: Schema.optionalKey(ProjectName),
+    above: Schema.optionalKey(Schema.String.annotate({
+      description: "Reorder: put it right above this issue (e.g. \"GRD-12\"), which must have the same state and priority."
+    })),
+    below: Schema.optionalKey(Schema.String.annotate({ description: "Reorder: put it right below this issue. Same rule as above." })),
     archived: Schema.optionalKey(Schema.Boolean.annotate({ description: "Archive (true) or restore (false)." }))
   }),
   success: IssueDetail,

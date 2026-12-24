@@ -146,11 +146,6 @@ export const suggestProjectKey = (state: SyncState, _teamId: string, name: strin
 export const issueHref = (state: SyncState, issue: Issue) =>
   `/issue/${issue.number > 0 ? issueKey(state, issue) : issue.id}`
 
-const priorityRank = (p: number) => (p === 0 ? 5 : p)
-
-export const compareIssues = (a: Pick<Issue, "priority" | "sortOrder">, b: Pick<Issue, "priority" | "sortOrder">) =>
-  priorityRank(a.priority) - priorityRank(b.priority) || (a.sortOrder < b.sortOrder ? 1 : a.sortOrder > b.sortOrder ? -1 : 0)
-
 /** Building an Intl.DateTimeFormat is slow (a list row formats a date each time it renders), so build it once. */
 let shortDate: Intl.DateTimeFormat | undefined
 export const formatDate = (ms: number) =>
